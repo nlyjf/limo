@@ -1,0 +1,19 @@
+<launch>
+    <!-- D435i相机 -->
+    <include file="$(find realsense2_camera)/launch/rs_camera.launch">
+        <arg name="align_depth" value="false"/>
+        <arg name="enable_color" value="true"/>
+        <arg name="enable_depth" value="false"/>
+        <arg name="color_width" value="640"/>
+        <arg name="color_height" value="480"/>
+        <arg name="color_fps" value="30"/>
+    </include>
+    
+    <!-- 等待相机启动 -->
+    <arg name="delay_time" default="3.0"/>
+    
+    <!-- AprilTag检测器（延迟启动） -->
+    <node name="apriltag_detector" pkg="my_apriltag" type="apriltag_detector.py" output="screen" launch-prefix="bash -c 'sleep $(arg delay_time); $0 $@' ">
+        <param name="camera_topic" value="/camera/color/image_raw"/>
+    </node>
+</launch>

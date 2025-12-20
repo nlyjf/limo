@@ -1,0 +1,2 @@
+my_apriltag
+-DCATKIN_DEVEL_PREFIX=/home/agilex/robot_vision_workspace/devel -DCMAKE_INSTALL_PREFIX=/home/agilex/robot_vision_workspace/install -G Unix Makefiles

@@ -1,0 +1,35 @@
+<launch>
+    <!-- D435i 相机参数 -->
+    <arg name="align_depth" default="true" />
+    <arg name="color_width" default="640" />
+    <arg name="color_height" default="480" />
+    <arg name="color_fps" default="30" />
+    
+    <!-- 启动 D435i 相机 -->
+    <include file="$(find realsense2_camera)/launch/rs_camera.launch">
+        <arg name="align_depth" value="$(arg align_depth)" />
+        <arg name="enable_color" value="true" />
+        <arg name="enable_depth" value="false" />  <!-- 暂时关闭深度，节省资源 -->
+        <arg name="color_width" value="$(arg color_width)" />
+        <arg name="color_height" value="$(arg color_height)" />
+        <arg name="color_fps" value="$(arg color_fps)" />
+        <arg name="filters" value="pointcloud" />  <!-- 可选：点云滤波 -->
+        <arg name="initial_reset" value="true" />  <!-- 初始重置相机 -->
+    </include>
+    
+    <!-- AprilTag 检测器 -->
+    <node name="apriltag_detector" pkg="my_apriltag" type="apriltag_detector.py" output="screen">
+        <!-- 如果代码中订阅的话题不同，可以在这里重映射 -->
+        <remap from="/camera/color/image_raw" to="/camera/color/image_raw" />
+    </node>
+    
+    <!-- 图像可视化 -->
+    <node name="image_view" pkg="image_view" type="image_view" respawn="false" output="screen">
+        <remap from="image" to="/camera/color/image_raw" />
+        <param name="autosize" value="true" />
+    </node>
+    
+    <!-- 显示检测结果的终端输出 -->
+    <node name="detection_monitor" pkg="rostopic" type="rostopic" 
+          args="echo /apriltag/detections" output="screen" />
+</launch>

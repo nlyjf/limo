@@ -1,0 +1,18 @@
+<?xml version="1.0"?>
+<package format="2">
+  <name>my_apriltag</name>
+  <version>0.0.1</version>
+  <description>AprilTag detection for D435i</description>
+
+  <maintainer email="user@example.com">Agilex</maintainer>
+  <license>BSD</license>
+
+  <buildtool_depend>catkin</buildtool_depend>
+
+  <depend>rospy</depend>
+  <depend>std_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>cv_bridge</depend>
+  <depend>message_generation</depend>
+  <depend>message_runtime</depend>
+</package>
