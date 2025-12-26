@@ -8,7 +8,7 @@ from tf.transformations import quaternion_from_euler
 from pymycobot.mycobot import MyCobot
 import tf
 
-from limo_new.path_config import PATHS, GOAL_TIMEOUT, GOAL_TOLERANCE, HOME_POSE
+from limo_new.path_config import PATHS, GOAL_TIMEOUT, GOAL_TOLERANCE
 from limo_new.arm_controller import ArmController
 from limo_new.vision_system import VisionSystem
 
@@ -49,9 +49,6 @@ class MultiPointNavigation:
         self.current_calibration_target = None
         self.current_size_code = None
         self.drop_count = 0
-        self.return_home_requested = False
-        self.has_executed_task = False
-        self.mid_pose = (1.32, -0.125, 180)  # 回家前的中间点
 
         rospy.loginfo("多点导航节点初始化完成，等待任务指令...")
         self.publish_status(0)
@@ -106,12 +103,7 @@ class MultiPointNavigation:
         if self.current_status == 1:
             return
         if not self.pending_tasks:
-            # 仅在执行过任务后才回起点
-            if self.has_executed_task:
-                rospy.loginfo("所有任务已完成，返回起点")
-                self.return_to_home_via_midpoint()
-                self.publish_status(0)
-                self.has_executed_task = False
+            rospy.loginfo("当前无待处理任务")
             return
         next_task = None
         for i, t in enumerate(self.pending_tasks):
@@ -123,9 +115,7 @@ class MultiPointNavigation:
             self.execute_task(next_task)
         else:
             self.pending_tasks = [t for t in self.pending_tasks if t['status'] == 'pending']
-            # 所有任务完成，返回起点
-            rospy.loginfo("所有任务已完成，返回起点")
-            self.return_to_home()
+            rospy.loginfo("所有任务已完成")
             self.publish_status(0)
 
     def execute_task(self, task):
@@ -158,44 +148,8 @@ class MultiPointNavigation:
             self.current_task_index = -1
             self.publish_status(-1)
 
-        self.has_executed_task = True
         rospy.sleep(1.0)
         self.check_pending_tasks(None)
-    def return_to_home(self):
-        """返回起点"""
-        from limo_new.path_config import HOME_POSE
-        x, y, yaw = HOME_POSE
-        goal = self.create_goal(x, y, yaw)
-        rospy.loginfo("返回起点: x=%.2f, y=%.2f, yaw=%.2f", x, y, yaw)
-        success = self.send_goal(goal, 1, 1)  # 单一目标
-        if success:
-            rospy.loginfo("已返回起点")
-        else:
-            rospy.logwarn("返回起点失败")
-            # 仅在执行过任务后才回起点
-            if self.has_executed_task:
-                rospy.loginfo("所有任务已完成，返回起点")
-                self.return_to_home_via_midpoint()
-                self.publish_status(0)
-                self.has_executed_task = False
-        self.current_status = 1
-    def return_to_home_via_midpoint(self):
-        """先到中间点，再回起点"""
-        mid_x, mid_y, mid_yaw = self.mid_pose
-        rospy.loginfo("前往中间点: x=%.2f, y=%.2f, yaw=%.2f", mid_x, mid_y, mid_yaw)
-        mid_goal = self.create_goal(mid_x, mid_y, mid_yaw)
-        mid_ok = self.send_goal(mid_goal, 1, 1)
-        if not mid_ok:
-            rospy.logwarn("到中间点失败，继续尝试回起点")
-
-        x, y, yaw = HOME_POSE
-        goal = self.create_goal(x, y, yaw)
-        rospy.loginfo("返回起点: x=%.2f, y=%.2f, yaw=%.2f", x, y, yaw)
-        success = self.send_goal(goal, 1, 1)  # 单一目标
-        if success:
-            rospy.loginfo("已返回起点")
-        else:
-            rospy.logwarn("返回起点失败")
 
     # --- 发布 ---
     def publish_feedback(self, message, *args):
@@ -270,8 +224,6 @@ class MultiPointNavigation:
             rospy.sleep(5.0)
         rospy.loginfo("路径%d执行完成！", path_id)
         self.publish_feedback("路径%d执行完成", path_id)
-        if self.return_home_requested:
-            self.navigate_home()
         return True
 
     # --- 位姿/抓取调整 ---
@@ -299,8 +251,7 @@ class MultiPointNavigation:
             self.publish_feedback("投放完成，机械臂已返回初始位置")
             self.drop_count += 1
             if self.drop_count >= 3:
-                self.return_home_requested = True
-                rospy.loginfo("已完成%d次投放，请求返回出发点", self.drop_count)
+                rospy.loginfo("已完成%d次投放", self.drop_count)
 
     # --- 标定与相对移动 ---
     def relative_position_callback(self, msg):
@@ -388,22 +339,6 @@ class MultiPointNavigation:
             try: self.arm.move_arm_to_initial_pose()
             except: pass
             return False
-
-    def navigate_home(self):
-        try:
-            x, y, yaw = HOME_POSE
-            rospy.loginfo("返回出发点: x=%.2f, y=%.2f, yaw=%.1f", x, y, yaw)
-            goal = self.create_goal(x, y, yaw)
-            if self.send_goal(goal, 1, 1):
-                rospy.loginfo("已返回出发点")
-                self.publish_feedback("返回出发点完成")
-            else:
-                rospy.logwarn("返回出发点失败")
-            # 重置计数避免重复触发
-            self.drop_count = 0
-            self.return_home_requested = False
-        except Exception as e:
-            rospy.logerr(f"返回出发点失败: {e}")
 
     def run(self):
         rospy.spin()
