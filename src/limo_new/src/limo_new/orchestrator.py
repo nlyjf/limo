@@ -127,6 +127,40 @@ class MultiPointNavigation:
             rospy.loginfo("所有任务已完成，返回起点")
             self.return_to_home()
             self.publish_status(0)
+
+    def execute_task(self, task):
+        """执行单个任务并在完成后推进队列。"""
+        try:
+            path_id = task.get('path_id')
+            self.current_size_code = task.get('value')
+            task['status'] = 'in_progress'
+            self.publish_status(1)
+            rospy.loginfo("开始执行任务: 路径%d, 值=%s", path_id, str(task.get('value')))
+
+            waypoints = task.get('waypoints', [])
+            success = self.execute_path(path_id, waypoints)
+
+            if success:
+                task['status'] = 'completed'
+                rospy.loginfo("任务完成: 路径%d", path_id)
+                self.publish_status(0)
+            else:
+                task['status'] = 'failed'
+                rospy.logwarn("任务失败: 路径%d", path_id)
+                self.publish_status(-1)
+
+            self.current_status = 0
+            self.current_task_index = -1
+        except Exception as e:
+            rospy.logerr("执行任务异常: %s", e)
+            task['status'] = 'failed'
+            self.current_status = 0
+            self.current_task_index = -1
+            self.publish_status(-1)
+
+        self.has_executed_task = True
+        rospy.sleep(1.0)
+        self.check_pending_tasks(None)
     def return_to_home(self):
         """返回起点"""
         from limo_new.path_config import HOME_POSE
@@ -162,15 +196,6 @@ class MultiPointNavigation:
             rospy.loginfo("已返回起点")
         else:
             rospy.logwarn("返回起点失败")
-        except Exception as e:
-            rospy.logerr("执行任务异常: %s", e)
-            task['status'] = 'failed'
-            self.current_status = 0
-            self.current_task_index = -1
-            self.publish_status(-1)
-        self.has_executed_task = True
-            rospy.sleep(1.0)
-            self.check_pending_tasks(None)
 
     # --- 发布 ---
     def publish_feedback(self, message, *args):
