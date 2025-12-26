@@ -296,22 +296,16 @@ class VisionSystem:
         # 等待机械臂到位后再开启 ROI
         rospy.sleep(5)
 
+        # ROI 固定在屏幕中下方校准点（不再跟随物块中心）
         roi_center = None
-        post_blocks = []
         with self.color_image_lock:
             img_after_first = self.color_image.copy() if self.color_image is not None else None
         if img_after_first is not None:
-            post_blocks = self.detect_blocks_sorted(img_after_first)
-            if post_blocks:
-                roi_center = post_blocks[0]["center"]
-        if roi_center is None and target_center:
-            roi_center = target_center
-        if roi_center is None and img_after_first is not None:
             h, w = img_after_first.shape[:2]
             roi_center = (w // 2, h // 2 + self.camera_offset_pixels)
-        rospy.loginfo("ROI 中心: %s", roi_center)
+        rospy.loginfo("ROI 中心(固定校准点): %s", roi_center)
         if img_after_first is not None:
-            self.draw_debug(img_after_first, blocks=post_blocks, target=roi_center, roi_center=roi_center)
+            self.draw_debug(img_after_first, blocks=None, target=roi_center, roi_center=roi_center)
 
         # ROI 区域内限定次数校准，不再全局校准
         roi_attempts = 0
