@@ -41,17 +41,37 @@ class VisionSystem:
             rospy.logerr(f"图像转换错误: {e}")
 
     # 夹爪安全控制
-    def safe_gripper_control(self, value, speed, retry=3):
-        if self.mc:
-            for i in range(retry):
-                try:
-                    self.mc.set_gripper_value(value, speed)
-                    time.sleep(0.1)
-                except Exception as e:
-                    rospy.logwarn(f"夹爪指令尝试{i+1}失败: {e}")
-            rospy.loginfo(f"夹爪指令已发送(值:{value}, 重试:{retry}次)")
-        else:
+    def safe_gripper_control(self, value, speed, retry=3, verify=True, tolerance=5):
+        """串口夹爪冗余发送，尽量避免丢包。"""
+        if not self.mc:
             rospy.logwarn("夹爪未连接，跳过指令")
+            return False
+
+        last_read = None
+        for i in range(retry):
+            try:
+                # 连续两次写指令，降低丢包概率
+                self.mc.set_gripper_value(value, speed)
+                time.sleep(0.12)
+                self.mc.set_gripper_value(value, speed)
+                time.sleep(0.18)
+
+                if verify:
+                    try:
+                        last_read = self.mc.get_gripper_value()
+                    except Exception:
+                        last_read = None
+                    if last_read is not None and abs(last_read - value) <= tolerance:
+                        rospy.loginfo("夹爪指令确认成功(值:%d, 读回:%d)", value, last_read)
+                        return True
+            except Exception as e:
+                rospy.logwarn(f"夹爪指令尝试{i+1}失败: {e}")
+
+        if verify:
+            rospy.logwarn("夹爪指令未确认，期望=%d, 最后读回=%s", value, last_read)
+        else:
+            rospy.loginfo(f"夹爪指令已发送(值:{value}, 重试:{retry}次)")
+        return False
 
     # 物体检测
     def detect_nut(self, color_image):

@@ -221,6 +221,12 @@ class MultiPointNavigation:
             self.publish_feedback(f"路径{path_id}标定和抓取{'成功' if success else '失败'}")
         elif waypoint_index == 4:  # 投放点
             rospy.loginfo("到达放置位置，调整为投放姿态")
+            # 确保底盘保持静止
+            try:
+                self.client.cancel_all_goals()
+                self.cmd_vel_pub.publish(Twist())
+            except Exception:
+                pass
             self.arm.move_arm_to_jiazhua_pose2()
             rospy.sleep(2)
             rospy.loginfo("投放物品...")
@@ -228,6 +234,7 @@ class MultiPointNavigation:
             rospy.sleep(3)
             rospy.loginfo("返回机械臂到初始位置")
             self.arm.move_arm_to_initial_pose()
+            rospy.sleep(2)  # 等待机械臂完全直立后再允许底盘继续
             self.publish_feedback("投放完成，机械臂已返回初始位置")
 
     # --- 标定与相对移动 ---
