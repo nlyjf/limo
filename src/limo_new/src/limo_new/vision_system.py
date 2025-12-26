@@ -223,7 +223,7 @@ class VisionSystem:
 
     def execute_vision_grasping(self, path_id, size_code=None):
         rospy.loginfo(f"开始执行视觉抓取，路径ID: {path_id}")
-        initial_pose = [0.230, 0.0, 0.220, -2.916, 0.0, -1.571]
+        initial_pose = [0.210, 0.0, 0.220, -2.916, 0.0, -1.571]
         if not self.arm.move_to_pose_params(initial_pose):
             rospy.logerr("移动到校准位置失败")
             return False

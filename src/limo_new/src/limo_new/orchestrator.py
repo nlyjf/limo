@@ -104,6 +104,9 @@ class MultiPointNavigation:
         if self.current_status == 1:
             return
         if not self.pending_tasks:
+             # 所有任务完成，返回起点
+            rospy.loginfo("所有任务已完成，返回起点")
+            self.return_to_home()
             self.publish_status(0)
             return
         next_task = None
@@ -116,8 +119,21 @@ class MultiPointNavigation:
             self.execute_task(next_task)
         else:
             self.pending_tasks = [t for t in self.pending_tasks if t['status'] == 'pending']
+            # 所有任务完成，返回起点
+            rospy.loginfo("所有任务已完成，返回起点")
+            self.return_to_home()
             self.publish_status(0)
-
+    def return_to_home(self):
+        """返回起点"""
+        from limo_new.path_config import HOME_POSE
+        x, y, yaw = HOME_POSE
+        goal = self.create_goal(x, y, yaw)
+        rospy.loginfo("返回起点: x=%.2f, y=%.2f, yaw=%.2f", x, y, yaw)
+        success = self.send_goal(goal, 1, 1)  # 单一目标
+        if success:
+            rospy.loginfo("已返回起点")
+        else:
+            rospy.logwarn("返回起点失败")
     def execute_task(self, task):
         path_id, value, waypoints = task['path_id'], task['value'], task['waypoints']
         self.current_size_code = value
