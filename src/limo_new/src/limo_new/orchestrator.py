@@ -208,7 +208,7 @@ class MultiPointNavigation:
             if not self.send_goal(goal, i, len(waypoints), waypoint_index=i, path_id=path_id):
                 self.publish_feedback("路径%d执行失败，目标点%d未到达", path_id, i)
                 return False
-            rospy.sleep(2.0)
+            rospy.sleep(5.0)
         rospy.loginfo("路径%d执行完成！", path_id)
         self.publish_feedback("路径%d执行完成", path_id)
         return True
