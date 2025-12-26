@@ -50,6 +50,8 @@ class MultiPointNavigation:
         self.current_size_code = None
         self.drop_count = 0
         self.return_home_requested = False
+        self.has_executed_task = False
+        self.mid_pose = (1.32, -0.125, 180)  # 回家前的中间点
 
         rospy.loginfo("多点导航节点初始化完成，等待任务指令...")
         self.publish_status(0)
@@ -104,10 +106,12 @@ class MultiPointNavigation:
         if self.current_status == 1:
             return
         if not self.pending_tasks:
-             # 所有任务完成，返回起点
-            rospy.loginfo("所有任务已完成，返回起点")
-            self.return_to_home()
-            self.publish_status(0)
+            # 仅在执行过任务后才回起点
+            if self.has_executed_task:
+                rospy.loginfo("所有任务已完成，返回起点")
+                self.return_to_home_via_midpoint()
+                self.publish_status(0)
+                self.has_executed_task = False
             return
         next_task = None
         for i, t in enumerate(self.pending_tasks):
@@ -134,28 +138,37 @@ class MultiPointNavigation:
             rospy.loginfo("已返回起点")
         else:
             rospy.logwarn("返回起点失败")
-    def execute_task(self, task):
-        path_id, value, waypoints = task['path_id'], task['value'], task['waypoints']
-        self.current_size_code = value
-        task['status'] = 'executing'
+            # 仅在执行过任务后才回起点
+            if self.has_executed_task:
+                rospy.loginfo("所有任务已完成，返回起点")
+                self.return_to_home_via_midpoint()
+                self.publish_status(0)
+                self.has_executed_task = False
         self.current_status = 1
-        self.publish_feedback("开始执行任务: 路径%d", path_id)
-        self.publish_status(1)
-        try:
-            success = self.execute_path(path_id, waypoints)
-            task['status'] = 'completed' if success else 'failed'
-            self.publish_feedback("任务执行%s: 路径%d", "成功" if success else "失败", path_id)
-            self.current_status = 0
-            self.current_task_index = -1
-            self.current_size_code = None
-            rospy.sleep(1.0)
-            self.check_pending_tasks(None)
+    def return_to_home_via_midpoint(self):
+        """先到中间点，再回起点"""
+        mid_x, mid_y, mid_yaw = self.mid_pose
+        rospy.loginfo("前往中间点: x=%.2f, y=%.2f, yaw=%.2f", mid_x, mid_y, mid_yaw)
+        mid_goal = self.create_goal(mid_x, mid_y, mid_yaw)
+        mid_ok = self.send_goal(mid_goal, 1, 1)
+        if not mid_ok:
+            rospy.logwarn("到中间点失败，继续尝试回起点")
+
+        x, y, yaw = HOME_POSE
+        goal = self.create_goal(x, y, yaw)
+        rospy.loginfo("返回起点: x=%.2f, y=%.2f, yaw=%.2f", x, y, yaw)
+        success = self.send_goal(goal, 1, 1)  # 单一目标
+        if success:
+            rospy.loginfo("已返回起点")
+        else:
+            rospy.logwarn("返回起点失败")
         except Exception as e:
             rospy.logerr("执行任务异常: %s", e)
             task['status'] = 'failed'
             self.current_status = 0
             self.current_task_index = -1
             self.publish_status(-1)
+        self.has_executed_task = True
             rospy.sleep(1.0)
             self.check_pending_tasks(None)
 
