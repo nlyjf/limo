@@ -23,6 +23,10 @@ class VisionSystem:
         self.camera_offset_mm = 54
         self.camera_offset_pixels = int(self.camera_offset_mm / (self.pixel_to_meter * 1000))
 
+        self.show_window = True
+        self.window_name = "Vision Debug"
+        self.roi_size = 50
+
         self.color_image = None
         self.color_image_lock = threading.Lock()
         rospy.Subscriber(self.color_topic, Image, self.color_image_callback)
@@ -104,6 +108,84 @@ class VisionSystem:
         cy = y_mid
         return (cx, cy), rect
 
+    def detect_blocks_sorted(self, color_image):
+        hsv = cv2.cvtColor(color_image, cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(hsv, self.lower_green, self.upper_green)
+        kernel = np.ones((5, 5), np.uint8)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        mask = cv2.dilate(mask, np.ones((9, 9), np.uint8), iterations=2)
+
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        blocks = []
+        for contour in contours:
+            area = cv2.contourArea(contour)
+            if area < self.area_threshold:
+                continue
+            m = cv2.moments(contour)
+            if m["m00"] == 0:
+                continue
+            cx = int(m["m10"] / m["m00"])
+            cy = int(m["m01"] / m["m00"])
+            blocks.append({"center": (cx, cy), "area": area, "contour": contour})
+        blocks.sort(key=lambda b: b["area"], reverse=True)
+        return blocks
+
+    def detect_target_in_roi(self, color_image, roi_center):
+        if roi_center is None:
+            return None
+        h, w = color_image.shape[:2]
+        half = self.roi_size // 2
+        x1 = max(0, roi_center[0] - half)
+        y1 = max(0, roi_center[1] - half)
+        x2 = min(w, roi_center[0] + half)
+        y2 = min(h, roi_center[1] + half)
+        roi = color_image[y1:y2, x1:x2]
+        if roi.size == 0:
+            return None
+
+        hsv = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(hsv, self.lower_green, self.upper_green)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8))
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not contours:
+            return None
+        c = max(contours, key=cv2.contourArea)
+        if cv2.contourArea(c) < self.area_threshold:
+            return None
+        m = cv2.moments(c)
+        if m["m00"] == 0:
+            return None
+        cx = int(m["m10"] / m["m00"]) + x1
+        cy = int(m["m01"] / m["m00"]) + y1
+        return (cx, cy)
+
+    def draw_debug(self, image, blocks=None, target=None, roi_center=None):
+        if not self.show_window:
+            return
+        frame = image.copy()
+        h, w = frame.shape[:2]
+        center = (w // 2, h // 2 + self.camera_offset_pixels)
+        cv2.circle(frame, center, 5, (0, 0, 255), -1)
+        if blocks:
+            colors = [(0, 0, 255), (0, 255, 255), (255, 0, 0)]
+            labels = ["Large", "Medium", "Small"]
+            for idx, blk in enumerate(blocks[:3]):
+                cx, cy = blk["center"]
+                color = colors[idx] if idx < len(colors) else (255, 255, 255)
+                label = labels[idx] if idx < len(labels) else f"B{idx+1}"
+                cv2.circle(frame, (cx, cy), 6, color, -1)
+                cv2.putText(frame, label, (cx-15, cy-10), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
+        if roi_center:
+            half = self.roi_size // 2
+            cv2.rectangle(frame, (roi_center[0]-half, roi_center[1]-half), (roi_center[0]+half, roi_center[1]+half), (0, 255, 0), 2)
+            cv2.putText(frame, "ROI", (roi_center[0]-half, roi_center[1]-half-5), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+        if target:
+            cv2.circle(frame, target, 8, (255, 0, 255), 2)
+        cv2.imshow(self.window_name, frame)
+        cv2.waitKey(1)
+
     # 视觉抓取流程
     def execute_vision_grasping(self, path_id):
         rospy.loginfo(f"开始执行视觉抓取，路径ID: {path_id}")
@@ -113,6 +195,8 @@ class VisionSystem:
             return False
         rospy.sleep(4)
 
+        detect_func = None
+        obj_name, grasp_z, close_val = "", 0.130, 10
         if path_id == 1:
             detect_func = self.detect_nut
             obj_name, grasp_z, close_val = "螺母", 0.132, 10
@@ -126,54 +210,106 @@ class VisionSystem:
             rospy.logwarn("未知路径ID: %s", path_id)
             return False
 
-        calib_count = 0
-        max_calib = 5
-        while calib_count < max_calib:
+        # 10 秒多物块检测并排序
+        detection_deadline = time.time() + 10.0
+        last_blocks = []
+        target_center = None
+        while time.time() < detection_deadline:
             with self.color_image_lock:
                 if self.color_image is None:
-                    rospy.logwarn("图像为空，等待...")
-                    rospy.sleep(0.1)
+                    rospy.sleep(0.05)
                     continue
                 img = self.color_image.copy()
-            if path_id == 3:
-                block_pos, _ = detect_func(img)
-            else:
-                block_pos = detect_func(img)
-            if block_pos is None:
-                rospy.logwarn(f"未检测到{obj_name}，继续校准...")
-                calib_count += 1
-                rospy.sleep(0.5)
-                continue
+            blocks = self.detect_blocks_sorted(img)
+            if blocks:
+                last_blocks = blocks
+                target_center = blocks[0]["center"]
+            self.draw_debug(img, blocks=blocks, target=target_center)
+            rospy.sleep(0.05)
 
-            h, w = img.shape[:2]
+        if not target_center:
+            rospy.logwarn("未在10秒内检测到目标物块，跳过视觉校准直接抓取流程")
+        else:
+            rospy.loginfo("检测到物块(大/中/小)数量: %d，选择最大面积为目标", len(last_blocks))
+
+        calibrated_pose = initial_pose[:]
+
+        # 单次初次校准
+        if target_center:
+            with self.color_image_lock:
+                latest_img = self.color_image.copy() if self.color_image is not None else None
+            h, w = latest_img.shape[:2] if latest_img is not None else (0, 0)
             center_x = w // 2
             center_y = h // 2 + self.camera_offset_pixels
-            cx, cy = block_pos
+            cx, cy = target_center
             dx, dy = cx - center_x, cy - center_y
-
-            alignment_ok = (abs(dx) <= self.alignment_threshold) and \
-                           (abs(dy) <= self.alignment_threshold or path_id == 3)
-            if alignment_ok:
-                rospy.loginfo(f"视觉校准完成，{obj_name}已对齐")
-                break
 
             dy_adjust = -dx * self.pixel_to_meter
             dx_adjust = 0 if path_id == 3 else -dy * self.pixel_to_meter
-            initial_pose[0] += dx_adjust
-            initial_pose[1] += dy_adjust
-            rospy.loginfo(f"校准调整#{calib_count+1}: dx={dx}px, dy={dy}px -> x={initial_pose[0]:.3f}, y={initial_pose[1]:.3f}")
-            if not self.arm.move_to_pose_params(initial_pose):
-                rospy.logerr("校准移动失败")
-                return False
+            calibrated_pose[0] += dx_adjust
+            calibrated_pose[1] += dy_adjust
+            rospy.loginfo("初次校准: dx=%d, dy=%d -> x=%.3f, y=%.3f", dx, dy, calibrated_pose[0], calibrated_pose[1])
+            if not self.arm.move_to_pose_params(calibrated_pose):
+                rospy.logwarn("初次校准移动失败，保持原位继续")
+                calibrated_pose = initial_pose[:]
+        else:
+            rospy.loginfo("无目标中心，保持初始姿态进入后续流程")
+
+        # 等待机械臂到位后再开启 ROI
+        rospy.sleep(5)
+
+        roi_center = None
+        post_blocks = []
+        with self.color_image_lock:
+            img_after_first = self.color_image.copy() if self.color_image is not None else None
+        if img_after_first is not None:
+            post_blocks = self.detect_blocks_sorted(img_after_first)
+            if post_blocks:
+                roi_center = post_blocks[0]["center"]
+        if roi_center is None and target_center:
+            roi_center = target_center
+        if roi_center is None and img_after_first is not None:
+            h, w = img_after_first.shape[:2]
+            roi_center = (w // 2, h // 2 + self.camera_offset_pixels)
+        rospy.loginfo("ROI 中心: %s", roi_center)
+        if img_after_first is not None:
+            self.draw_debug(img_after_first, blocks=post_blocks, target=roi_center, roi_center=roi_center)
+
+        # ROI 区域内限定次数校准，不再全局校准
+        roi_attempts = 0
+        max_roi_attempts = 3
+        while roi_attempts < max_roi_attempts and roi_center is not None:
+            with self.color_image_lock:
+                if self.color_image is None:
+                    rospy.sleep(0.1)
+                    continue
+                roi_frame = self.color_image.copy()
+            roi_target = self.detect_target_in_roi(roi_frame, roi_center)
+            self.draw_debug(roi_frame, target=roi_target, roi_center=roi_center)
+            if roi_target is None:
+                rospy.logwarn("ROI 内未检测到目标颜色，结束校准直接抓取")
+                break
+
+            dx_roi = roi_target[0] - roi_center[0]
+            if abs(dx_roi) <= self.alignment_threshold:
+                rospy.loginfo("ROI 校准完成，水平对齐")
+                break
+
+            dy_adjust = -dx_roi * self.pixel_to_meter
+            calibrated_pose[1] += dy_adjust
+            rospy.loginfo("ROI 校准 #%d: dx=%d -> y=%.3f", roi_attempts + 1, dx_roi, calibrated_pose[1])
+            if not self.arm.move_to_pose_params(calibrated_pose):
+                rospy.logwarn("ROI 校准移动失败，结束校准")
+                break
+            roi_attempts += 1
             rospy.sleep(2)
-            calib_count += 1
 
         # 抓取
         rospy.loginfo("张开夹爪...")
         self.safe_gripper_control(value=100, speed=50, retry=4)
         rospy.sleep(3)
 
-        grasp_pose = initial_pose.copy()
+        grasp_pose = calibrated_pose.copy()
         grasp_pose[2] = grasp_z
         if not self.arm.move_to_pose_params(grasp_pose):
             rospy.logerr("移动到抓取位置失败")
@@ -184,7 +320,7 @@ class VisionSystem:
         self.safe_gripper_control(value=close_val, speed=50, retry=4)
         rospy.sleep(3)
 
-        lift_pose = initial_pose.copy()
+        lift_pose = calibrated_pose.copy()
         lift_pose[2] = 0.220
         if not self.arm.move_to_pose_params(lift_pose):
             rospy.logerr("抬起到安全高度失败")
