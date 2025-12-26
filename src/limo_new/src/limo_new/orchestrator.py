@@ -20,6 +20,8 @@ class MultiPointNavigation:
         self.mc = self._init_gripper()
         self.arm = ArmController()
         self.vision = VisionSystem(self.mc, self.arm)
+        # 初始化张开状态使用安全控制，避免串口丢包
+        self.vision.safe_gripper_control(value=100, speed=50, retry=3)
 
         # move_base
         self.client = actionlib.SimpleActionClient('move_base', MoveBaseAction)
@@ -60,8 +62,6 @@ class MultiPointNavigation:
             mc = MyCobot("/dev/ttyACM0", 115200)
             rospy.loginfo("夹爪串口连接成功")
             time.sleep(0.1)
-            mc.set_gripper_value(100, 50)
-            rospy.loginfo("夹爪初始化为张开状态")
             return mc
         except Exception as e:
             rospy.logerr(f"夹爪连接失败: {e}")

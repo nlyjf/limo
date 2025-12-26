@@ -41,7 +41,7 @@ class VisionSystem:
             rospy.logerr(f"图像转换错误: {e}")
 
     # 夹爪安全控制
-    def safe_gripper_control(self, value, speed, retry=10, verify=True, tolerance=10):
+    def safe_gripper_control(self, value, speed, retry=20, verify=True, tolerance=1):
         """串口夹爪冗余发送，尽量避免丢包。"""
         if not self.mc:
             rospy.logwarn("夹爪未连接，跳过指令")
