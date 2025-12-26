@@ -8,7 +8,7 @@ from tf.transformations import quaternion_from_euler
 from pymycobot.mycobot import MyCobot
 import tf
 
-from limo_new.path_config import PATHS, GOAL_TIMEOUT, GOAL_TOLERANCE
+from limo_new.path_config import PATHS, GOAL_TIMEOUT, GOAL_TOLERANCE, HOME_POSE
 from limo_new.arm_controller import ArmController
 from limo_new.vision_system import VisionSystem
 
@@ -47,6 +47,9 @@ class MultiPointNavigation:
         self.relative_positions = {}
         self.calibration_in_progress = False
         self.current_calibration_target = None
+        self.current_size_code = None
+        self.drop_count = 0
+        self.return_home_requested = False
 
         rospy.loginfo("多点导航节点初始化完成，等待任务指令...")
         self.publish_status(0)
@@ -117,6 +120,7 @@ class MultiPointNavigation:
 
     def execute_task(self, task):
         path_id, value, waypoints = task['path_id'], task['value'], task['waypoints']
+        self.current_size_code = value
         task['status'] = 'executing'
         self.current_status = 1
         self.publish_feedback("开始执行任务: 路径%d", path_id)
@@ -127,6 +131,7 @@ class MultiPointNavigation:
             self.publish_feedback("任务执行%s: 路径%d", "成功" if success else "失败", path_id)
             self.current_status = 0
             self.current_task_index = -1
+            self.current_size_code = None
             rospy.sleep(1.0)
             self.check_pending_tasks(None)
         except Exception as e:
@@ -211,13 +216,15 @@ class MultiPointNavigation:
             rospy.sleep(5.0)
         rospy.loginfo("路径%d执行完成！", path_id)
         self.publish_feedback("路径%d执行完成", path_id)
+        if self.return_home_requested:
+            self.navigate_home()
         return True
 
     # --- 位姿/抓取调整 ---
     def adjust_arm_pose_based_on_location(self, waypoint_index, path_id):
         if waypoint_index == 1:  # 抓取点
             rospy.loginfo("到达抓取点，执行标定与抓取流程")
-            success = self.execute_calibration_and_grasp(path_id)
+            success = self.execute_calibration_and_grasp(path_id, self.current_size_code)
             self.publish_feedback(f"路径{path_id}标定和抓取{'成功' if success else '失败'}")
         elif waypoint_index == 4:  # 投放点
             rospy.loginfo("到达放置位置，调整为投放姿态")
@@ -236,6 +243,10 @@ class MultiPointNavigation:
             self.arm.move_arm_to_initial_pose()
             rospy.sleep(2)  # 等待机械臂完全直立后再允许底盘继续
             self.publish_feedback("投放完成，机械臂已返回初始位置")
+            self.drop_count += 1
+            if self.drop_count >= 3:
+                self.return_home_requested = True
+                rospy.loginfo("已完成%d次投放，请求返回出发点", self.drop_count)
 
     # --- 标定与相对移动 ---
     def relative_position_callback(self, msg):
@@ -301,7 +312,7 @@ class MultiPointNavigation:
             self.publish_calibration_request("STOP_CALIBATE")
             return False
 
-    def execute_calibration_and_grasp(self, path_id):
+    def execute_calibration_and_grasp(self, path_id, size_code=None):
         try:
             rospy.loginfo(f"开始执行路径{path_id}的标定与抓取")
             self.arm.move_arm_to_jiazhua_pose1()
@@ -314,7 +325,7 @@ class MultiPointNavigation:
             rospy.sleep(2)
             self.arm.move_arm_to_jiazhua_pose1()
             rospy.sleep(2)
-            grasp_success = self.vision.execute_vision_grasping(path_id)
+            grasp_success = self.vision.execute_vision_grasping(path_id, size_code=size_code)
             self.arm.move_arm_to_initial_pose()
             rospy.sleep(2)
             return bool(grasp_success)
@@ -323,6 +334,22 @@ class MultiPointNavigation:
             try: self.arm.move_arm_to_initial_pose()
             except: pass
             return False
+
+    def navigate_home(self):
+        try:
+            x, y, yaw = HOME_POSE
+            rospy.loginfo("返回出发点: x=%.2f, y=%.2f, yaw=%.1f", x, y, yaw)
+            goal = self.create_goal(x, y, yaw)
+            if self.send_goal(goal, 1, 1):
+                rospy.loginfo("已返回出发点")
+                self.publish_feedback("返回出发点完成")
+            else:
+                rospy.logwarn("返回出发点失败")
+            # 重置计数避免重复触发
+            self.drop_count = 0
+            self.return_home_requested = False
+        except Exception as e:
+            rospy.logerr(f"返回出发点失败: {e}")
 
     def run(self):
         rospy.spin()

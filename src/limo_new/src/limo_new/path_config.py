@@ -31,3 +31,6 @@ PATHS = {
 # 默认参数
 GOAL_TOLERANCE = 0.5    # 米
 GOAL_TIMEOUT = 30.0     # 秒
+
+# 任务完成后的返回点（默认原点，可按实际出发点修改）
+HOME_POSE = (0.0, 0.0, 0)

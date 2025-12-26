@@ -207,7 +207,21 @@ class VisionSystem:
         cv2.waitKey(1)
 
     # 视觉抓取流程
-    def execute_vision_grasping(self, path_id):
+    def _pick_block_by_size(self, blocks, size_code):
+        """按二维码 size_code 选择目标块: 30大/24中/15小；不足则回退最大。"""
+        if not blocks:
+            return None
+        idx = 0
+        if size_code == 24 and len(blocks) >= 2:
+            idx = 1
+        elif size_code == 15 and len(blocks) >= 3:
+            idx = 2
+        # 如果目标索引超出数量，自动回退到最大
+        if idx >= len(blocks):
+            idx = 0
+        return blocks[idx]
+
+    def execute_vision_grasping(self, path_id, size_code=None):
         rospy.loginfo(f"开始执行视觉抓取，路径ID: {path_id}")
         initial_pose = [0.230, 0.0, 0.220, -2.916, 0.0, -1.571]
         if not self.arm.move_to_pose_params(initial_pose):
@@ -234,6 +248,7 @@ class VisionSystem:
         detection_deadline = time.time() + 10.0
         last_blocks = []
         target_center = None
+        target_block = None
         while time.time() < detection_deadline:
             with self.color_image_lock:
                 if self.color_image is None:
@@ -243,14 +258,17 @@ class VisionSystem:
             blocks = self.detect_blocks_sorted(img)
             if blocks:
                 last_blocks = blocks
-                target_center = blocks[0]["center"]
+                chosen = self._pick_block_by_size(blocks, size_code)
+                target_block = chosen
+                target_center = chosen["center"] if chosen else None
             self.draw_debug(img, blocks=blocks, target=target_center)
             rospy.sleep(0.05)
 
         if not target_center:
             rospy.logwarn("未在10秒内检测到目标物块，跳过视觉校准直接抓取流程")
         else:
-            rospy.loginfo("检测到物块(大/中/小)数量: %d，选择最大面积为目标", len(last_blocks))
+            chosen_size = {30: "大", 24: "中", 15: "小"}.get(size_code, "大")
+            rospy.loginfo("检测到物块(大/中/小)数量: %d，选择%s物块", len(last_blocks), chosen_size)
 
         calibrated_pose = initial_pose[:]
 
