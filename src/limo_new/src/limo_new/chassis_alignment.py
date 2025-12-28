@@ -86,21 +86,27 @@ class ChassisAlignmentExplorer:
         cv2.imshow(self.window_name, frame)
         cv2.waitKey(1)
 
-    def _has_bottom_object(self, objects, img_h):
+    def _has_bottom_object(self, objects, img_h, target_type):
+        """根据目标类型判断是否有物体处于底部四分之一区域。"""
         if not objects:
             return False
         bottom_start = int(img_h * 0.75)
         for obj in objects:
-            _, y, _, h = obj["bbox"]
-            if y >= bottom_start and y + h <= img_h:
-                return True
+            if target_type == "wrench":
+                _, y, _, h = obj["bbox"]
+                if y >= bottom_start and y + h <= img_h:
+                    return True
+            else:
+                _, cy = obj["center"]
+                if cy >= bottom_start:
+                    return True
         return False
 
     def _center_in_third(self, x_coord, third_index, img_w):
         third_w = img_w / 3.0
         return (third_index * third_w) <= x_coord < ((third_index + 1) * third_w)
 
-    def _publish_delta(self, dx_m, dy_m, speed=0.08):
+    def _publish_delta(self, dx_m, dy_m, speed=0.04):  # 探索速度
         dx_m = float(dx_m)
         dy_m = float(dy_m)
         if abs(dx_m) < 1e-4 and abs(dy_m) < 1e-4:
@@ -116,9 +122,8 @@ class ChassisAlignmentExplorer:
             rate.sleep()
         self.cmd_vel_pub.publish(Twist())
 
-    def _lateral_bottom_search(self, max_shift=0.05, step=0.02):
+    def _lateral_bottom_search(self, max_shift=0.05, step=0.02, target_type="block"):
         moved = 0.0
-        direction = 1.0
         last_objects = []
         start = time.time()
         while time.time() - start < 8.0 and not rospy.is_shutdown():
@@ -129,17 +134,33 @@ class ChassisAlignmentExplorer:
             objects = self._detect_objects(frame)
             last_objects = objects
             self._draw_guides(frame, objects)
-            if self._has_bottom_object(objects, frame.shape[0]):
-                rospy.loginfo("Bottom quarter contains an object")
+
+            img_h = frame.shape[0] if frame is not None else 0
+            if not objects:
+                # 无检测物体时保持原逻辑：向右微移
+                remaining = max_shift - abs(moved)
+                if remaining > 0:
+                    delta = min(step, remaining)
+                    rospy.loginfo("未检测到物体，尝试向右微移")
+                    self._publish_delta(0.0, -delta)  # 右移需使用负向 y
+                    moved -= delta
+                    rospy.sleep(0.4)
+                continue
+
+            if self._has_bottom_object(objects, img_h, target_type):
+                rospy.loginfo("底部四分之一区域检测到物体形心")
                 return True, objects
+
+            # 检测到物体但在底部区域之上时，向左微移（正向 y）
             remaining = max_shift - abs(moved)
-            if remaining <= 0:
-                break
-            delta = min(step, remaining)
-            self._publish_delta(0.0, direction * delta)
-            moved += direction * delta
-            direction *= -1.0
-            rospy.sleep(0.4)
+            if remaining > 0:
+                delta = min(step, remaining)
+                rospy.loginfo("物体高于底部区域，向左微移")
+                self._publish_delta(0.0, delta)
+                moved += delta
+                rospy.sleep(0.4)
+                continue
+            break
         rospy.logwarn("Bottom quarter search ended without success")
         return False, last_objects
 
@@ -158,11 +179,31 @@ class ChassisAlignmentExplorer:
             last_objects = objects
             bottom_line = int(h * 0.75)
             target_y = int(h * 0.875)
+
+            # 左/右三等分区域缺失物体时，按要求上下微移
+            left_has = any(self._center_in_third(o["center"][0], 0, w) for o in objects)
+            right_has = any(self._center_in_third(o["center"][0], 2, w) for o in objects)
+            remaining = max_forward - abs(moved)
+            if remaining > 0 and not left_has:
+                delta = min(0.02, remaining)
+                rospy.loginfo("左侧无物体，向下微移")
+                self._publish_delta(delta, 0.0)
+                moved += delta
+                rospy.sleep(0.4)
+                continue
+            if remaining > 0 and not right_has:
+                delta = min(0.02, remaining)
+                rospy.loginfo("右侧无物体，向上微移")
+                self._publish_delta(-delta, 0.0)
+                moved -= delta
+                rospy.sleep(0.4)
+                continue
+
             thirds_ok = len(objects) >= 3 and all(self._center_in_third(objects[i]["center"][0], i, w) for i in range(3))
             bottom_ok = len(objects) >= 3 and all(objects[i]["center"][1] >= bottom_line for i in range(3))
             self._draw_guides(frame, objects)
             if thirds_ok and bottom_ok:
-                rospy.loginfo("Three objects placed in thirds within bottom quarter")
+                rospy.loginfo("底部四分之一内三物体已分布在三等分区域")
                 return True, objects
             if not objects:
                 rospy.sleep(0.2)
@@ -180,14 +221,14 @@ class ChassisAlignmentExplorer:
         rospy.logwarn("Vertical alignment finished with partial result")
         return False, last_objects
 
-    def explore_and_align(self, wait_after_pose=2.0):
+    def explore_and_align(self, wait_after_pose=2.0, target_type="block"):
         if wait_after_pose > 0:
             rospy.sleep(wait_after_pose)
         first_frame = self._wait_for_frame(timeout=3.0)
         if first_frame is None:
-            rospy.logwarn("No camera frame available for chassis alignment")
+            rospy.logwarn("未获取到相机画面，无法进行底盘对齐")
             return {"bottom_ok": False, "thirds_ok": False, "objects": []}
-        bottom_ok, objs_after_bottom = self._lateral_bottom_search()
+        bottom_ok, objs_after_bottom = self._lateral_bottom_search(target_type=target_type)
         thirds_ok, objs_after_vertical = self._vertical_three_alignment()
         final_objects = objs_after_vertical or objs_after_bottom or []
         return {"bottom_ok": bottom_ok, "thirds_ok": thirds_ok, "objects": final_objects}

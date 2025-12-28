@@ -23,7 +23,7 @@ class MultiPointNavigation:
         # 初始化张开状态使用安全控制，避免串口丢包
         self.vision.safe_gripper_control(value=100, speed=50, retry=3)
 
-        # move_base
+        # move_base 相关配置
         self.client = actionlib.SimpleActionClient('move_base', MoveBaseAction)
         rospy.loginfo("等待move_base action服务器启动...")
         self.client.wait_for_server()
@@ -51,6 +51,8 @@ class MultiPointNavigation:
         self.current_calibration_target = None
         self.current_size_code = None
         self.drop_count = 0
+        self.completed_paths = 0
+        self.final_nav_done = False
 
         rospy.loginfo("多点导航节点初始化完成，等待任务指令...")
         self.publish_status(0)
@@ -104,6 +106,11 @@ class MultiPointNavigation:
             return
         if not self.pending_tasks:
             rospy.loginfo("当前无待处理任务")
+            if self.completed_paths >= 3 and not self.final_nav_done:
+                self.publish_status(1)
+                self.navigate_to_mid_and_home()
+                self.publish_status(0)
+                self.final_nav_done = True
             return
         next_task = None
         for i, t in enumerate(self.pending_tasks):
@@ -116,6 +123,11 @@ class MultiPointNavigation:
         else:
             self.pending_tasks = [t for t in self.pending_tasks if t['status'] == 'pending']
             rospy.loginfo("所有任务已完成")
+            if self.completed_paths >= 3 and not self.final_nav_done:
+                self.publish_status(1)
+                self.navigate_to_mid_and_home()
+                self.publish_status(0)
+                self.final_nav_done = True
             self.publish_status(0)
 
     def execute_task(self, task):
@@ -133,6 +145,7 @@ class MultiPointNavigation:
             if success:
                 task['status'] = 'completed'
                 rospy.loginfo("任务完成: 路径%d", path_id)
+                self.completed_paths += 1
                 self.publish_status(0)
             else:
                 task['status'] = 'failed'
@@ -247,7 +260,7 @@ class MultiPointNavigation:
             rospy.sleep(3)
             rospy.loginfo("返回机械臂到初始位置")
             self.arm.move_arm_to_initial_pose()
-            rospy.sleep(2)  # 等待机械臂完全直立后再允许底盘继续
+            rospy.sleep(5)  # 等待机械臂完全直立后再允许底盘继续
             self.publish_feedback("投放完成，机械臂已返回初始位置")
             self.drop_count += 1
             if self.drop_count >= 3:
@@ -259,13 +272,13 @@ class MultiPointNavigation:
             try:
                 dx, dy = map(float, msg.data.split(','))
                 self.relative_positions[self.current_calibration_target] = (dx, dy)
-                rospy.loginfo(f"Received relative position for target {self.current_calibration_target}: dx={dx}, dy={dy}")
+                rospy.loginfo(f"收到目标{self.current_calibration_target}的相对位姿: dx={dx}, dy={dy}")
             except Exception as e:
-                rospy.logerr(f"Error processing relative position: {e}")
+                rospy.logerr(f"处理相对位姿时出错: {e}")
 
     def perform_relative_movement(self, dx_pixels, dy_pixels):
         try:
-            rospy.loginfo(f"Performing relative movement: dx={dx_pixels}, dy={dy_pixels}")
+            rospy.loginfo(f"执行相对移动: dx={dx_pixels}, dy={dy_pixels}")
             scale = 0.001
             dx_m = dx_pixels * scale
             dy_m = dy_pixels * scale
@@ -273,7 +286,7 @@ class MultiPointNavigation:
             twist.linear.x = max(min(-dy_m * 2, 0.1), -0.1)
             twist.linear.y = max(min(-dx_m * 2, 0.1), -0.1)
             if abs(dx_m) < 0.01 and abs(dy_m) < 0.01:
-                rospy.loginfo("Offset small, skip movement")
+                rospy.loginfo("偏移量极小，跳过移动")
                 return True
             duration = 2.0
             rate = rospy.Rate(10)
@@ -283,35 +296,35 @@ class MultiPointNavigation:
                 rate.sleep()
             twist.linear.x = twist.linear.y = 0.0
             self.cmd_vel_pub.publish(twist)
-            rospy.loginfo("Relative movement done: dx=%.3fm, dy=%.3fm", dx_m, dy_m)
+            rospy.loginfo("相对移动完成: dx=%.3fm, dy=%.3fm", dx_m, dy_m)
             return True
         except Exception as e:
-            rospy.logerr(f"Error during relative movement: {e}")
+            rospy.logerr(f"相对移动过程中出错: {e}")
             twist = Twist()
             self.cmd_vel_pub.publish(twist)
             return False
 
     def execute_calibration(self, target_id):
         try:
-            rospy.loginfo(f"Starting calibration for target {target_id}")
+            rospy.loginfo(f"开始执行目标 {target_id} 的标定")
             self.publish_calibration_request(f"CALIBRATE:{target_id}")
             self.calibration_in_progress = True
             self.current_calibration_target = target_id
             rospy.sleep(3.0)
             if target_id in self.relative_positions:
                 dx, dy = self.relative_positions[target_id]
-                rospy.loginfo(f"Aligning target {target_id}: dx={dx}, dy={dy}")
+                rospy.loginfo(f"对齐目标 {target_id}: dx={dx}, dy={dy}")
                 success = self.perform_relative_movement(dx, dy)
                 self.publish_feedback("CALIBRATION_%s", "COMPLETED" if success else "FAILED")
             else:
-                rospy.logwarn(f"No relative position for target {target_id}")
+                rospy.logwarn(f"未收到目标 {target_id} 的相对位姿数据")
                 self.publish_feedback("CALIBRATION_FAILED", f"No data for target {target_id}")
             self.publish_calibration_request("STOP_CALIBRATE")
             self.calibration_in_progress = False
             self.current_calibration_target = None
             return target_id in self.relative_positions
         except Exception as e:
-            rospy.logerr(f"Error during calibration: {e}")
+            rospy.logerr(f"标定过程中出错: {e}")
             self.calibration_in_progress = False
             self.current_calibration_target = None
             self.publish_calibration_request("STOP_CALIBATE")
@@ -326,7 +339,7 @@ class MultiPointNavigation:
             if not calib_success:
                 rospy.logwarn(f"路径{path_id}标定失败，继续尝试抓取")
             # 张开夹爪并抓取
-            self.vision.safe_gripper_control(value=100, speed=50, retry=3)
+            self.vision.safe_gripper_control(value=100, speed=50, retry=10)
             rospy.sleep(2)
             self.arm.move_arm_to_jiazhua_pose1()
             rospy.sleep(2)
@@ -339,6 +352,24 @@ class MultiPointNavigation:
             try: self.arm.move_arm_to_initial_pose()
             except: pass
             return False
+
+    def navigate_to_mid_and_home(self):
+        """任务全部完成后，先到中间点再回到起点。"""
+        waypoints = [
+            (1.32, -0.125, 180),
+            (0.0, 0.0, 90),
+        ]
+        rospy.loginfo("全部任务完成，开始返航：先到中间点再回到起点")
+        self.publish_feedback("任务完成，返航至中间点与起点")
+        for idx, (x, y, yaw) in enumerate(waypoints, start=1):
+            goal = self.create_goal(x, y, yaw)
+            if not self.send_goal(goal, idx, len(waypoints)):
+                rospy.logwarn("返航阶段第%d个目标未到达，停止返航", idx)
+                return False
+            rospy.sleep(3.0)
+        rospy.loginfo("返航完成，已回到起点")
+        self.publish_feedback("返航完成，已回到起点")
+        return True
 
     def run(self):
         rospy.spin()

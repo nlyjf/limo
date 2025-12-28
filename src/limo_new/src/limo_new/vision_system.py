@@ -55,7 +55,7 @@ class VisionSystem:
         return self.color_image
 
     # 夹爪安全控制
-    def safe_gripper_control(self, value, speed, retry=20, verify=True, tolerance=1):
+    def safe_gripper_control(self, value, speed, retry=30, verify=True, tolerance=1):
         """串口夹爪冗余发送，尽量避免丢包。"""
         if not self.mc:
             rospy.logwarn("夹爪未连接，跳过指令")
@@ -245,9 +245,10 @@ class VisionSystem:
 
         alignment_result = None
         try:
-            alignment_result = self.chassis_aligner.explore_and_align(wait_after_pose=2.0)
+            target_type = "wrench" if path_id == 3 else ("nut" if path_id == 1 else "block")
+            alignment_result = self.chassis_aligner.explore_and_align(wait_after_pose=2.0, target_type=target_type)
             rospy.loginfo(
-                "底盘探索: bottom_ok=%s, thirds_ok=%s, objects=%d",
+                "底盘探索结果：底部满足=%s，横向三等分满足=%s，检测物体数=%d",
                 alignment_result.get("bottom_ok"),
                 alignment_result.get("thirds_ok"),
                 len(alignment_result.get("objects", [])),
@@ -375,7 +376,7 @@ class VisionSystem:
         rospy.sleep(3)
 
         rospy.loginfo(f"闭合夹爪抓取{obj_name}...")
-        self.safe_gripper_control(value=close_val, speed=50, retry=4)
+        self.safe_gripper_control(value=close_val, speed=50, retry=10)
         rospy.sleep(3)
 
         lift_pose = calibrated_pose.copy()
