@@ -3,6 +3,7 @@
 import rospy, cv2, numpy as np, threading, time
 from cv_bridge import CvBridge, CvBridgeError
 from sensor_msgs.msg import Image
+from limo_new.chassis_alignment import ChassisAlignmentExplorer
 
 class VisionSystem:
     def __init__(self, gripper, arm_controller):
@@ -32,6 +33,16 @@ class VisionSystem:
         rospy.Subscriber(self.color_topic, Image, self.color_image_callback)
         rospy.loginfo("视觉系统初始化完成, 镜头偏移: %dpx", self.camera_offset_pixels)
 
+        self.chassis_aligner = ChassisAlignmentExplorer(
+            frame_provider=self._get_color_frame,
+            frame_lock=self.color_image_lock,
+            lower_green=self.lower_green,
+            upper_green=self.upper_green,
+            area_threshold=self.area_threshold,
+            pixel_to_meter=self.pixel_to_meter,
+            show_window=self.show_window,
+        )
+
     # 图像回调
     def color_image_callback(self, msg):
         try:
@@ -39,6 +50,9 @@ class VisionSystem:
                 self.color_image = self.bridge.imgmsg_to_cv2(msg, "bgr8")
         except CvBridgeError as e:
             rospy.logerr(f"图像转换错误: {e}")
+
+    def _get_color_frame(self):
+        return self.color_image
 
     # 夹爪安全控制
     def safe_gripper_control(self, value, speed, retry=20, verify=True, tolerance=1):
@@ -223,11 +237,23 @@ class VisionSystem:
 
     def execute_vision_grasping(self, path_id, size_code=None):
         rospy.loginfo(f"开始执行视觉抓取，路径ID: {path_id}")
-        initial_pose = [0.210, 0.0, 0.220, -2.916, 0.0, -1.571]
+        initial_pose = [0.220, 0.0, 0.220, -2.916, 0.0, -1.571]
         if not self.arm.move_to_pose_params(initial_pose):
             rospy.logerr("移动到校准位置失败")
             return False
         rospy.sleep(4)
+
+        alignment_result = None
+        try:
+            alignment_result = self.chassis_aligner.explore_and_align(wait_after_pose=2.0)
+            rospy.loginfo(
+                "底盘探索: bottom_ok=%s, thirds_ok=%s, objects=%d",
+                alignment_result.get("bottom_ok"),
+                alignment_result.get("thirds_ok"),
+                len(alignment_result.get("objects", [])),
+            )
+        except Exception as e:
+            rospy.logwarn(f"底盘探索异常: {e}")
 
         detect_func = None
         obj_name, grasp_z, close_val = "", 0.130, 10

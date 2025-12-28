@@ -28,7 +28,7 @@ class ArmController:
     def move_arm_to_jiazhua_pose1(self):
         # 笛卡尔抓取位姿
         target_pose = Pose()
-        target_pose.position.x = 0.230
+        target_pose.position.x = 0.220
         target_pose.position.y = 0.0
         target_pose.position.z = 0.220
         q = quaternion_from_euler(-2.916, 0.0, -1.571)
