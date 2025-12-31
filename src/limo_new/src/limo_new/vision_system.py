@@ -16,8 +16,8 @@ class VisionSystem:
 
         self.bridge = CvBridge()
         self.color_topic = "/camera/color/image_raw"
-        self.lower_green = np.array([37, 57, 62])
-        self.upper_green = np.array([85, 125, 125])
+        self.lower_green = np.array([37, 40, 64])
+        self.upper_green = np.array([84, 122, 183])
         self.area_threshold = 100
         self.alignment_threshold = 20
         self.pixel_to_meter = 0.032 / 140.0
@@ -376,7 +376,7 @@ class VisionSystem:
         rospy.sleep(3)
 
         rospy.loginfo(f"闭合夹爪抓取{obj_name}...")
-        self.safe_gripper_control(value=close_val, speed=50, retry=10)
+        self.safe_gripper_control(value=close_val, speed=50, retry=20)
         rospy.sleep(3)
 
         lift_pose = calibrated_pose.copy()

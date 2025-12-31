@@ -8,7 +8,7 @@ from tf.transformations import quaternion_from_euler
 from pymycobot.mycobot import MyCobot
 import tf
 
-from limo_new.path_config import PATHS, GOAL_TIMEOUT, GOAL_TOLERANCE
+from limo_new.path_config import PATHS, GOAL_TIMEOUT, GOAL_TOLERANCE, MID_POSE, HOME_POSE
 from limo_new.arm_controller import ArmController
 from limo_new.vision_system import VisionSystem
 
@@ -32,6 +32,8 @@ class MultiPointNavigation:
         self.cmd_vel_pub = rospy.Publisher('/cmd_vel', Twist, queue_size=10)
         self.goal_tolerance = rospy.get_param('~goal_tolerance', GOAL_TOLERANCE)
         self.goal_timeout = rospy.get_param('~goal_timeout', GOAL_TIMEOUT)
+        self.mid_pose = tuple(rospy.get_param('~mid_pose', list(MID_POSE)))
+        self.home_pose = tuple(rospy.get_param('~home_pose', list(HOME_POSE)))
 
         rospy.Subscriber("/multipoint_navigation/task", String, self.task_callback)
         rospy.Subscriber("/calibration/relative_position", String, self.relative_position_callback)
@@ -256,7 +258,7 @@ class MultiPointNavigation:
             self.arm.move_arm_to_jiazhua_pose2()
             rospy.sleep(2)
             rospy.loginfo("投放物品...")
-            self.vision.safe_gripper_control(value=100, speed=50, retry=3)
+            self.vision.safe_gripper_control(value=100, speed=50, retry=10)
             rospy.sleep(3)
             rospy.loginfo("返回机械臂到初始位置")
             self.arm.move_arm_to_initial_pose()
@@ -339,7 +341,7 @@ class MultiPointNavigation:
             if not calib_success:
                 rospy.logwarn(f"路径{path_id}标定失败，继续尝试抓取")
             # 张开夹爪并抓取
-            self.vision.safe_gripper_control(value=100, speed=50, retry=10)
+            self.vision.safe_gripper_control(value=100, speed=50, retry=20)
             rospy.sleep(2)
             self.arm.move_arm_to_jiazhua_pose1()
             rospy.sleep(2)
@@ -356,11 +358,11 @@ class MultiPointNavigation:
     def navigate_to_mid_and_home(self):
         """任务全部完成后，先到中间点再回到起点。"""
         waypoints = [
-            (1.32, -0.125, 180),
-            (0.0, 0.0, 90),
+            self.mid_pose,
+            self.home_pose,
         ]
-        rospy.loginfo("全部任务完成，开始返航：先到中间点再回到起点")
-        self.publish_feedback("任务完成，返航至中间点与起点")
+        rospy.loginfo("全部任务完成，开始返航：先到中间点再回起点")
+        self.publish_feedback("任务完成，返航：中间点->起点")
         for idx, (x, y, yaw) in enumerate(waypoints, start=1):
             goal = self.create_goal(x, y, yaw)
             if not self.send_goal(goal, idx, len(waypoints)):
